@@ -53,6 +53,7 @@ from backend import (
     cpu_limits,
     cpu_max_bytes,
     cpu_max_seconds,
+    cuda_status,
     effective_cpu_threads,
     list_models,
     resolve_device,
@@ -128,7 +129,23 @@ STEM_NAME_FOR_TARGET = {
 @app.on_event("startup")
 async def startup() -> None:
     queue.start()
-    logger.info("Worker started. GPU available: %s", torch.cuda.is_available())
+    status = cuda_status()
+    if status.get("available"):
+        logger.info(
+            "Worker started. GPU: %s (compute %s), usable: %s, torch kernels: %s",
+            status.get("name"),
+            status.get("capability"),
+            status.get("usable"),
+            ", ".join(status.get("archList") or ()) or "unknown",
+        )
+        if not status.get("usable"):
+            logger.warning(
+                "The GPU is visible but this torch build has no kernels for it. "
+                "Use the CUDA 12.6 image (uvr-api:cu126) on Maxwell/Pascal cards, "
+                "or set UVR_DEVICE=cpu."
+            )
+    else:
+        logger.info("Worker started. No CUDA device visible.")
 
 
 @app.on_event("shutdown")
@@ -165,13 +182,22 @@ async def instruments() -> dict:
 
 @api.get("/health")
 async def health() -> dict:
-    gpu = torch.cuda.is_available()
+    # `available` is what the driver sees; `usable` is what this torch build
+    # can actually run. They differ on a card older than the wheel's kernels
+    # (e.g. a Maxwell GPU with torch cu128), and that difference is the whole
+    # reason a job would fail at its first kernel.
+    gpu_status = cuda_status()
+    gpu = bool(gpu_status.get("available"))
     vram_free = None
-    gpu_name = None
     if gpu:
-        gpu_name = torch.cuda.get_device_name(0)
-        props = torch.cuda.get_device_properties(0)
-        vram_free = round((props.total_memory - torch.cuda.memory_reserved(0)) / 1e6, 1)
+        try:
+            # mem_get_info reflects the whole device, including the VRAM the
+            # desktop compositor holds; memory_reserved() only sees this
+            # process and would over-report the free headroom.
+            free, _total = torch.cuda.mem_get_info(0)
+            vram_free = round(free / 1e6, 1)
+        except Exception:  # pragma: no cover - driver/runtime mismatch
+            vram_free = None
 
     # The device the worker will actually use. `resolve_device` raises for an
     # impossible configuration (UVR_DEVICE=cuda on a machine with no GPU, or a
@@ -186,8 +212,15 @@ async def health() -> dict:
 
     return {
         "gpu": gpu,
-        "gpuName": gpu_name,
+        "gpuName": gpu_status.get("name"),
         "vramFreeMb": vram_free,
+        "vramTotalMb": gpu_status.get("totalMemoryMb"),
+        # Capability and wheel support. A 940MX reports 5.0; torch cu128 ships
+        # sm_70+ only, so gpuUsable is false there until the cu126 image is used.
+        "gpuCapability": gpu_status.get("capability"),
+        "gpuUsable": bool(gpu_status.get("usable")),
+        "gpuArchSupported": gpu_status.get("archSupported"),
+        "torchCudaArchs": gpu_status.get("archList"),
         "queueDepth": queue.queue_depth(),
         # "cuda" or "cpu" — the device separation runs on, which is not always
         # the same as "is there a GPU": UVR_DEVICE=cpu pins it to the CPU on

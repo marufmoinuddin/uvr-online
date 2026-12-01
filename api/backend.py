@@ -286,10 +286,7 @@ def resolve_device() -> str:
         )
     if pref == "cuda":
         if not _using_cuda():
-            raise RuntimeError(
-                f"{DEVICE_ENV}=cuda was requested but no CUDA device is available. "
-                "Set UVR_DEVICE=auto to fall back to the CPU automatically."
-            )
+            raise RuntimeError(_cuda_unusable_reason())
         return "cuda"
     if pref == "cpu":
         return "cpu"
@@ -328,10 +325,19 @@ def configure_runtime(device: Optional[str] = None) -> dict[str, Any]:
         info["autocast"] = False
         info["tf32"] = False
     else:
+        capability = _device_capability() or (0, 0)
         info["threads"] = torch.get_num_threads()
         info["threadsLimit"] = effective_cpu_threads()
-        info["autocast"] = True
-        info["tf32"] = True
+        info["capability"] = f"{capability[0]}.{capability[1]}"
+        # float16 matmuls pay off only with Tensor Cores (7.0+). On Maxwell and
+        # Pascal the kernels exist but run slower than float32, so the "fast"
+        # path would make the job slower.
+        info["autocast"] = _autocast_ok()
+        # TF32 is an Ampere (8.0) feature; below it the flag is a no-op.
+        info["tf32"] = capability[0] >= TF32_MIN_MAJOR
+        if info["tf32"]:
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
     return info
 
 
@@ -433,6 +439,73 @@ def _cpu_separator_params() -> dict[str, Any]:
             "pitch_shift": 0,
         },
     }
+
+
+def _gpu_separator_params() -> dict[str, Any]:
+    """Per-architecture overrides for GPU mode on a small card.
+
+    Applied only when the card has less than `LOW_VRAM_MB`. One chunk per
+    forward pass and no test-time augmentation is what keeps a 4 GB Maxwell
+    card inside its budget: a RoFormer forward pass over a full chunk is
+    otherwise the difference between "runs" and "CUDA out of memory".
+    Everything left out falls back to the library's default.
+    """
+    return {
+        "mdx_params": {
+            "segment_size": 256,
+            "overlap": 0.25,
+            "batch_size": 1,
+            "enable_denoise": False,
+        },
+        "vr_params": {
+            "batch_size": 1,
+            "window_size": 512,
+            "aggression": 5,
+            "enable_tta": False,
+            "enable_post_process": False,
+            "post_process_threshold": 0.2,
+            "high_end_process": False,
+        },
+        "demucs_params": {
+            "segment_size": "Default",
+            "shifts": 0,
+            "overlap": 0.25,
+            "segments_enabled": True,
+        },
+        "mdxc_params": {
+            "segment_size": 256,
+            "override_model_segment_size": False,
+            "batch_size": 1,
+            "overlap": 2,
+            "pitch_shift": 0,
+        },
+    }
+
+
+def _is_oom(exc: BaseException) -> bool:
+    """Is this exception an out-of-GPU-memory failure?"""
+    import torch
+
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    text = str(exc).lower()
+    return "out of memory" in text and ("cuda" in text or "gpu" in text)
+
+
+def _oom_message(model_id: str) -> str:
+    """A usable explanation for a GPU OOM, instead of a raw torch traceback."""
+    import torch
+
+    try:
+        total = round(torch.cuda.get_device_properties(0).total_memory / 1e6)
+        where = f" ({total} MB total)"
+    except Exception:  # pragma: no cover - no CUDA device
+        where = ""
+    return (
+        f"'{model_id}' ran out of GPU memory{where}. Pick a lighter model "
+        "or run this job on the CPU worker. The card is also holding VRAM "
+        "for the desktop compositor."
+    )
 
 
 def _supported_kwargs(sep_cls: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -696,8 +769,129 @@ def _checkpoint_needs_hyperace(model_path: str) -> bool:
     return any("hyperace" in str(k).lower() for k in sd.keys())
 
 
+# Compute capability thresholds. Below 7.0 there are no Tensor Cores, so
+# float16 maths runs slower than float32; below 8.0 there is no TF32.
+TENSOR_CORE_MIN_MAJOR = 7
+TF32_MIN_MAJOR = 8
+# Cards with less than this (MB) get the conservative GPU profile. The
+# reference card for it is a 4 GB Maxwell laptop GPU.
+LOW_VRAM_MB = 6144
+
+
+def _device_capability() -> Optional[tuple[int, int]]:
+    """Compute capability of device 0, or None when there is no CUDA device."""
+    import torch
+
+    try:
+        if not torch.cuda.is_available():
+            return None
+        return tuple(torch.cuda.get_device_capability(0))
+    except Exception:  # pragma: no cover - driver/runtime mismatch
+        return None
+
+
+def _arch_supported(capability: Optional[tuple[int, int]]) -> bool:
+    """Does the installed torch wheel carry kernels for `capability`?
+
+    `torch.cuda.is_available()` only proves the driver can see a device. A
+    wheel built for newer architectures still answers True — torch cu128
+    ships sm_70+ only — and then every job dies at the first kernel with
+    "no kernel image is available for execution on the device". Comparing the
+    card's capability with the wheel's own arch list catches that before a
+    single job is accepted.
+    """
+    import torch
+
+    if capability is None:
+        return False
+    try:
+        archs = torch.cuda.get_arch_list()
+    except Exception:  # pragma: no cover - CPU-only build
+        return False
+    if not archs:
+        return False
+    return f"sm_{capability[0]}{capability[1]}" in archs
+
+
+_cuda_probe: Optional[bool] = None
+
+
+def _cuda_kernels_run() -> bool:
+    """Can this process actually launch a kernel on the GPU?
+
+    The arch-list check is necessary but not sufficient (a broken cuDNN or a
+    driver mismatch also fails here), so it is confirmed with one real kernel.
+    Cached: the answer cannot change within a process, and the probe
+    synchronises, so it must not run on every device decision.
+    """
+    global _cuda_probe
+    if _cuda_probe is not None:
+        return _cuda_probe
+    import torch
+
+    try:
+        if not _arch_supported(_device_capability()):
+            _cuda_probe = False
+            return False
+        _cuda_probe = bool((torch.ones(1, device="cuda") + 1).item() == 2.0)
+    except Exception as exc:
+        logger.warning("CUDA kernel probe failed: %s", exc)
+        _cuda_probe = False
+    return _cuda_probe
+
+
+def _autocast_ok() -> bool:
+    """Would float16 autocast be a win here? Only with Tensor Cores."""
+    capability = _device_capability()
+    return bool(capability and capability[0] >= TENSOR_CORE_MIN_MAJOR)
+
+
+def _low_vram() -> bool:
+    """Is the GPU small enough to need the conservative inference profile?"""
+    import torch
+
+    try:
+        total = torch.cuda.get_device_properties(0).total_memory / 1e6
+        return total < LOW_VRAM_MB
+    except Exception:  # pragma: no cover - no CUDA device
+        return False
+
+
+def cuda_status() -> dict[str, Any]:
+    """What the GPU is, and whether *this torch build* can use it.
+
+    Published by /health so an unsupported card is visible before a job is
+    submitted, instead of surfacing as a kernel error mid-run. `available`
+    means the driver sees a card; `usable` means this process can run maths
+    on it.
+    """
+    import torch
+
+    status: dict[str, Any] = {"available": False, "usable": False}
+    try:
+        status["available"] = bool(torch.cuda.is_available())
+    except Exception:  # pragma: no cover - driver/runtime mismatch
+        return status
+    if not status["available"]:
+        return status
+    try:
+        capability = tuple(torch.cuda.get_device_capability(0))
+        props = torch.cuda.get_device_properties(0)
+        status.update(
+            name=torch.cuda.get_device_name(0),
+            capability=f"{capability[0]}.{capability[1]}",
+            totalMemoryMb=round(props.total_memory / 1e6, 1),
+            archSupported=_arch_supported(capability),
+            archList=list(torch.cuda.get_arch_list()),
+            usable=_cuda_kernels_run(),
+        )
+    except Exception as exc:  # pragma: no cover
+        status["error"] = str(exc)
+    return status
+
+
 def _using_cuda() -> bool:
-    """Is a CUDA device actually available right now?
+    """Is a CUDA device actually *usable* right now?
 
     A helper rather than a bare `torch.cuda.is_available()` because torch is
     imported function-locally throughout this module (to keep import cost off
@@ -708,9 +902,27 @@ def _using_cuda() -> bool:
     import torch
 
     try:
-        return bool(torch.cuda.is_available())
+        return bool(torch.cuda.is_available()) and _cuda_kernels_run()
     except Exception:  # pragma: no cover - driver/runtime mismatch
         return False
+
+
+def _cuda_unusable_reason() -> str:
+    """Explain why `UVR_DEVICE=cuda` cannot be honoured, with the fix."""
+    status = cuda_status()
+    if status.get("available") and not status.get("usable"):
+        capability = status.get("capability", "unknown")
+        archs = ", ".join(status.get("archList") or ()) or "none reported"
+        return (
+            f"{DEVICE_ENV}=cuda was requested but this GPU (compute capability "
+            f"{capability}) cannot run the installed torch build (kernels: "
+            f"{archs}). Maxwell/Pascal need the CUDA 12.6 image "
+            "(`uvr-api:cu126`), which still ships sm_50/sm_60 kernels."
+        )
+    return (
+        f"{DEVICE_ENV}=cuda was requested but no usable CUDA device is available. "
+        f"Set {DEVICE_ENV}=auto to fall back to the CPU automatically."
+    )
 
 
 def _install_progress_hook(report: Callable[[float], None]) -> Optional[Callable[[], None]]:
@@ -931,7 +1143,11 @@ def _separate_with_msst(
     t.join(timeout=5.0)
 
     if "err" in holder:
-        raise holder["err"]
+        err = holder["err"]
+        if _is_oom(err):
+            torch.cuda.empty_cache()
+            raise RuntimeError(_oom_message(model_id)) from err
+        raise err
     waveforms = holder.get("out")
     if waveforms is None:
         raise RuntimeError("Inference produced no audio.")
@@ -1061,16 +1277,18 @@ class _AudioSeparatorBackend:
         os.makedirs(output_dir, exist_ok=True)
         device = resolve_device()
         configure_runtime(device)
-        # Autocast means float16 matmuls: a clear win on a GPU, and on a CPU a
-        # liability — a lot of torch's ops have no usable float16 CPU kernel
-        # and fall back to something slower than plain float32.
+        # Autocast means float16 matmuls: a win with Tensor Cores (7.0+), and
+        # on a CPU or a pre-Volta GPU a liability — many ops have no usable
+        # float16 kernel there and fall back to something slower than float32.
         sep_kwargs: dict[str, Any] = {
             "output_dir": output_dir,
             "output_format": output_format.upper(),
-            "use_autocast": device == "cuda",
+            "use_autocast": device == "cuda" and _autocast_ok(),
         }
         if device == "cpu":
             sep_kwargs.update(_cpu_separator_params())
+        elif _low_vram():
+            sep_kwargs.update(_gpu_separator_params())
 
         progress(5, "Loading model")
 
@@ -1145,7 +1363,15 @@ class _AudioSeparatorBackend:
         )
 
         start = time.time()
-        produced = sep.separate(input_path)
+        try:
+            produced = sep.separate(input_path)
+        except Exception as exc:
+            if not _is_oom(exc):
+                raise
+            import torch
+
+            torch.cuda.empty_cache()
+            raise RuntimeError(_oom_message(model_id)) from exc
         if restore_progress is not None:
             restore_progress()
         logger.info(

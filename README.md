@@ -13,7 +13,7 @@ upstream cannot load.
 | | |
 |---|---|
 | **Web** | Next.js 14 (App Router) · React 18 · TypeScript · Tailwind · Radix UI · Zustand |
-| **Worker** | FastAPI · audio-separator · PyTorch 2.8 (CUDA 12.8 or CPU) · vendored MSST |
+| **Worker** | FastAPI · audio-separator · PyTorch 2.8 (CUDA 12.8 / CUDA 12.6 / CPU) · vendored MSST |
 | **Deploy** | Docker Compose — with NVIDIA GPU passthrough, or CPU-only |
 
 ---
@@ -22,7 +22,7 @@ upstream cannot load.
 
 | | |
 |---|---|
-| **GPU** | **Optional.** NVIDIA GPU with the CUDA Container Toolkit. 4 GB VRAM is a practical starting point for smaller models. |
+| **GPU** | **Optional.** NVIDIA GPU with the CUDA Container Toolkit. 4 GB VRAM is a practical starting point for smaller models. Maxwell/Pascal cards (compute capability 5.x/6.x, e.g. GeForce 940MX) need the CUDA 12.6 variant — see [Legacy GPUs](#legacy-gpus-maxwell--pascal). |
 | **CPU** | **Optional.** x86-64 CPU with at least 4 cores and 4 GB RAM. See [CPU mode](#cpu-mode) for limits and supported models. |
 | **Disk** | ~10 GB for the CUDA base image and torch wheels, plus ~4 GB of model weights as you use them. ~4 GB for the CPU image. |
 | **Tooling** | Docker + NVIDIA Container Toolkit (GPU), or just Docker (CPU), or `uv` + Node 20 for dev mode. |
@@ -124,6 +124,31 @@ GPU reservation is cleared, the image is `api/Dockerfile.cpu`, and `UVR_DEVICE`
 is pinned to `cpu`. Everything else — the web container, the volumes, the
 model store — is inherited, so the two stacks behave identically.
 
+### Legacy GPUs (Maxwell / Pascal)
+
+PyTorch's CUDA 12.8 wheels contain kernels only for **sm_70 and newer**. On an
+older card (compute capability 5.x/6.x — GeForce 940MX, GTX 970, GTX 1050 …)
+the GPU looks available but every job dies at its first kernel with
+`CUDA error: no kernel image is available for execution on the device`.
+CUDA 12.6 is the last PyTorch build that still ships `sm_50`/`sm_60` kernels,
+so it is published as a second tag of the same image:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cu126.yml pull
+docker compose -f docker-compose.yml -f docker-compose.cu126.yml up -d
+curl localhost:8000/api/health
+# → {"gpu":true,"gpuUsable":true,"gpuCapability":"5.0","device":"cuda",...}
+```
+
+`gpu` says the driver sees a card; `gpuUsable` says this torch build can run
+maths on it. If `gpuUsable` is false the worker logs a warning at startup and
+`UVR_DEVICE=auto` falls back to the CPU instead of failing mid-job.
+
+Expect a modest speed-up on these cards: they predate Tensor Cores, have far
+less bandwidth than a modern GPU, and the timings in the benchmark table above
+were measured on a modern card. Measure with a real clip before choosing GPU
+over CPU.
+
 ## Optional: build images locally
 
 Use local builds when developing the image, testing unreleased changes, or
@@ -135,10 +160,14 @@ docker compose up -d --build
 
 # CPU-only
 docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
+
+# Legacy GPU (Maxwell/Pascal, e.g. GeForce 940MX) — CUDA 12.6 image
+docker compose -f docker-compose.yml -f docker-compose.cu126.yml up -d --build
 ```
 
-The first GPU build pulls the CUDA base image (~6 GB) and installs torch cu128,
-so budget 15–20 minutes. Later rebuilds are faster, but editing
+The first GPU build pulls the CUDA base image (~6 GB) and installs the torch
+CUDA wheels (`cu128` by default, `cu126` for the legacy override), so budget
+15–20 minutes. Later rebuilds are faster, but editing
 `api/requirements.txt` invalidates the pip layer and reinstalls everything.
 
 ## Quick start (dev, no Docker)
@@ -380,18 +409,20 @@ release → typecheck, lint, build and a browser smoke test.
 
 ## Docker images
 
-`.github/workflows/docker.yml` builds all three images on every push and pushes
-them to GHCR using the automatic `GITHUB_TOKEN`, so there is no registry secret
-to configure.
+`.github/workflows/docker.yml` builds every image below on every push (plus the
+`cu126` variant of `uvr-api`) and pushes them to GHCR using the automatic
+`GITHUB_TOKEN`, so there is no registry secret to configure.
 
 | Image | Context | Base |
 |---|---|---|
-| `uvr-api` | `./api` | `nvidia/cuda:12.8.0-cudnn-devel-ubuntu22.04` |
+| `uvr-api` | `./api` | `nvidia/cuda:12.8.0-cudnn-devel-ubuntu22.04` (torch cu128) |
+| `uvr-api:cu126` | `./api` (`--build-arg TORCH_CUDA=cu126`) | `nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04` (torch cu126 — Maxwell/Pascal) |
 | `uvr-api-cpu` | `./api` (`Dockerfile.cpu`) | `python:3.10-slim-bookworm` — CPU torch wheels, no CUDA runtime |
 | `uvr-web` | `./web` | `node:20-alpine` |
 
 Tagged with the long commit SHA on every commit, plus `<branch>` and `latest` on
-the default branch only. `.github/workflows/ci.yml` separately runs lint,
+the default branch only. The legacy-GPU build uses the same repository with
+different tags — `cu126` and `<sha>-cu126` — so it never overwrites `latest`. `.github/workflows/ci.yml` separately runs lint,
 typecheck and build on pushes to `main` and on every pull request, builds both
 worker images, and runs the CPU-mode test suite end to end.
 

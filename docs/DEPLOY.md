@@ -6,7 +6,9 @@
 
 - Docker with the **NVIDIA Container Toolkit** (`nvidia-ctk runtime configure`)
 - An NVIDIA GPU (≥ 4 GB VRAM recommended for smaller models)
-- ~10 GB free disk for the CUDA base image and the torch cu128 wheels
+- Compute capability **≥ 7.0** for the default image; Maxwell/Pascal (5.x/6.x)
+  need the `cu126` override — see [Legacy GPU](#legacy-gpu-maxwell--pascal)
+- ~10 GB free disk for the CUDA base image and the torch CUDA wheels
 
 **Without a GPU (CPU mode):**
 
@@ -40,6 +42,23 @@ docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
 > Compose *merges* files, so a second `api` service declared under a `cpu`
 > profile would be merged into the GPU one rather than replacing it — and both
 > would try to bind port 8000.
+
+### Legacy GPU (Maxwell / Pascal)
+
+PyTorch's CUDA 12.8 wheels only contain kernels for compute capability 7.0 and
+newer. On an older card (5.x/6.x — GeForce 940MX, GTX 970, GTX 1050 …) the
+card is visible but inference fails immediately with
+`CUDA error: no kernel image is available for execution on the device`.
+Use the CUDA 12.6 override, which pulls the `cu126` tag of the same image:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cu126.yml up -d --build
+```
+
+`/api/health` distinguishes the two conditions: `"gpu": true` means the driver
+sees a card, `"gpuUsable": true` means the installed torch build has kernels
+for it. With `UVR_DEVICE=auto` an unusable card falls back to the CPU with a
+warning; `UVR_DEVICE=cuda` refuses to start and explains the mismatch.
 
 Services:
 
@@ -85,7 +104,7 @@ front. The current set and the cutoff are in
 ## Bare metal (no Docker)
 
 `uv` provisions its own interpreter: the host Python may be newer than the CUDA
-wheels support (torch cu128 has no 3.13+ builds).
+wheels support (the torch CUDA wheels have no 3.13+ builds).
 
 ```bash
 cd /path/to/uvr-online/api

@@ -8,6 +8,12 @@
 # then looks for +cu128 builds on PyPI, which has none, and the build fails.
 # Use --extra-index-url (not --index-url) so PyPI stays available for the
 # non-torch packages below.
+#
+# Maxwell/Pascal cards (compute capability 5.x/6.x) cannot run these wheels:
+# cu128 ships sm_70+ kernels only. That image is built from this same file with
+#     docker build --build-arg TORCH_CUDA=cu126 ...
+# which rewrites `cu128` to `cu126` below before pip runs (see api/Dockerfile).
+# cu126 is the LAST PyTorch release that includes sm_50/sm_60 kernels.
 --extra-index-url https://download.pytorch.org/whl/cu128
 torch==2.8.0+cu128
 torchvision==0.23.0+cu128

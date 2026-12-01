@@ -4,6 +4,12 @@
 #   uvr-api  -> ./api   CUDA/PyTorch worker  (base: nvidia/cuda:12.8.0-cudnn-devel)
 #   uvr-web  -> ./web   Next.js frontend     (base: node:20-alpine)
 #
+# A third build of ./api is published under the same repository with the
+# `cu126` tag: CUDA 12.6 / torch cu126 is the last wheel set that ships
+# sm_50/sm_60 kernels, so it is the only one that runs on Maxwell and Pascal
+# cards (GeForce 940MX, GTX 9xx/10xx). The default `latest`/`<sha>` tags keep
+# the cu128 build, so existing deployments are untouched.
+#
 # Tags, in order of usefulness:
 #   <sha>            long commit SHA — pushed for EVERY commit. This is the
 #                    "image per commit" contract; a commit can always be
@@ -32,9 +38,9 @@ env:
 
 jobs:
   build:
-    name: build uvr-${{ matrix.image }}
+    name: build uvr-${{ matrix.image }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}
     runs-on: ubuntu-latest
-    # The api image compiles/installs torch+cu128; be generous.
+    # The api image compiles/installs torch; be generous.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -46,18 +52,50 @@ jobs:
         include:
           - image: api
             context: ./api
+            cache_scope: api
+            tags: |
+              type=sha,format=long
+              type=ref,event=branch,enable={{is_default_branch}}
+              type=raw,value=latest,enable={{is_default_branch}}
+          # Maxwell/Pascal support. Same repository (`uvr-api`), distinct tag,
+          # so `latest` still means the CUDA 12.8 build.
+          #   uvr-api:cu126          moving tag, default branch only
+          #   uvr-api:cu126-<branch> per branch, so a feature branch can be
+          #                          tested without moving the shared tag
+          #   uvr-api:<sha>-cu126    this exact commit
+          - image: api
+            variant: cu126
+            context: ./api
+            cache_scope: api-cu126
+            build_args: |
+              TORCH_CUDA=cu126
+              CUDA_BASE=nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04
+            tags: |
+              type=sha,format=long,suffix=-cu126
+              type=raw,value=cu126-{{branch}}
+              type=raw,value=cu126,enable={{is_default_branch}}
           # The CPU worker: same application, slim base image, CPU torch
           # wheels, no CUDA runtime. Published alongside the GPU image so a
           # machine without an NVIDIA card can pull and run the stack.
           - image: api-cpu
             context: ./api
             dockerfile: ./api/Dockerfile.cpu
+            cache_scope: api-cpu
+            tags: |
+              type=sha,format=long
+              type=ref,event=branch,enable={{is_default_branch}}
+              type=raw,value=latest,enable={{is_default_branch}}
           - image: web
             context: ./web
+            cache_scope: web
             # Mirrors the compose default. NEXT_PUBLIC_* is inlined into the
             # client bundle at BUILD time, so it must be a build arg — setting
             # it at runtime has no effect.
             build_args: NEXT_PUBLIC_WS_URL=ws://localhost:8000
+            tags: |
+              type=sha,format=long
+              type=ref,event=branch,enable={{is_default_branch}}
+              type=raw,value=latest,enable={{is_default_branch}}
 
     steps:
       - uses: actions/checkout@v4
@@ -75,10 +113,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ steps.vars.outputs.slug }}/uvr-${{ matrix.image }}
-          tags: |
-            type=sha,format=long
-            type=ref,event=branch,enable={{is_default_branch}}
-            type=raw,value=latest,enable={{is_default_branch}}
+          # Per-entry so the cu126 build gets its own tag instead of colliding
+          # with the cu128 image's `latest`/`<sha>`.
+          tags: ${{ matrix.tags }}
           labels: |
             org.opencontainers.image.title=uvr-${{ matrix.image }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -108,9 +145,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: ${{ matrix.build_args }}
           # Per-image cache scope: api and web share no layers, and sharing a
-          # scope would thrash rather than reuse.
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          # scope would thrash rather than reuse. The cu126 build needs its
+          # own scope for the same reason.
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
           provenance: mode=max
           sbom: true
 

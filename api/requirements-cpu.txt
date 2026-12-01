@@ -38,7 +38,7 @@
 # 2.8.0, so a resolve under 3.14 fails with "No matching distribution" even
 # though the file is correct — easy to misread as an index bug.
 #
-# This matches api/requirements.txt (torch 2.8.0+cu128) — the two images run
+# This matches api/requirements.txt (torch 2.8.0, CUDA build via cu128) — the two images run
 # the same torch minor and differ only in the build (CPU vs CUDA).
 --index-url https://download.pytorch.org/whl/cpu
 --extra-index-url https://pypi.org/simple

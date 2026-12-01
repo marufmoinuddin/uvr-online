@@ -65,7 +65,7 @@ fi
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-max_split_size_mb:128}"
 
 # uv provisions a compatible interpreter itself: the host Python may be newer
-# than the CUDA wheels support (torch cu128 has no 3.13+ builds).
+# than the CUDA wheels support (the torch CUDA wheels have no 3.13+ builds).
 if [ ! -d .venv ]; then
   echo "==> first run: creating .venv and installing dependencies"
   uv sync

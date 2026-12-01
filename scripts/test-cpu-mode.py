@@ -74,41 +74,67 @@ def _with_device(value: str | None):
 
 def _device_tests() -> None:
     print("device resolution")
-    from backend import resolve_device
+    from backend import cuda_status, resolve_device
 
     import torch
 
-    has_cuda = bool(torch.cuda.is_available())
+    # "available" = the driver sees a card; "usable" = this torch build has
+    # kernels for it. They differ on Maxwell/Pascal with the cu128 image, and
+    # that difference is what every expectation below is really about.
+    status = cuda_status()
+    has_cuda = bool(status.get("available"))
+    usable = bool(status.get("usable"))
+    expected_gpu = "cuda" if usable else "cpu"
+    detail = (
+        f"gpu available: {has_cuda}, capability: {status.get('capability')}, "
+        f"arch supported: {status.get('archSupported')}"
+    )
+
+    check(
+        "cuda_status reports a capability whenever a GPU is visible",
+        (not has_cuda) or bool(status.get("capability")),
+        str(status),
+    )
+    check(
+        "a usable GPU necessarily has kernels for its architecture",
+        (not usable) or bool(status.get("archSupported")),
+        str(status),
+    )
 
     with _with_device("cpu"):
         check(
             "UVR_DEVICE=cpu resolves to the CPU even when a GPU is present",
             resolve_device() == "cpu",
-            f"got {resolve_device()!r} (cuda available: {has_cuda})",
+            f"got {resolve_device()!r} ({detail})",
         )
 
     with _with_device("auto"):
         got = resolve_device()
         check(
-            "UVR_DEVICE=auto follows CUDA availability",
-            got == ("cuda" if has_cuda else "cpu"),
-            f"got {got!r}",
+            "UVR_DEVICE=auto follows GPU *usability*, not mere presence",
+            got == expected_gpu,
+            f"got {got!r}; {detail}",
         )
 
     with _with_device(None):
         got = resolve_device()
         check(
             "an unset UVR_DEVICE behaves like auto",
-            got == ("cuda" if has_cuda else "cpu"),
-            f"got {got!r}",
+            got == expected_gpu,
+            f"got {got!r}; {detail}",
         )
 
     with _with_device("CUDA"):
-        check(
-            "the value is case-insensitive",
-            resolve_device() == "cuda" if has_cuda else True,
-            "",
-        )
+        # Case-insensitivity must not change the meaning: with a usable card
+        # this selects CUDA, without one it must fail exactly like "cuda".
+        try:
+            got = resolve_device()
+            ok = usable and got == "cuda"
+            detail_casing = f"got {got!r}; {detail}"
+        except RuntimeError as exc:
+            ok = not usable
+            detail_casing = str(exc)
+        check("the value is case-insensitive", ok, detail_casing)
 
     with _with_device("nonsense"):
         try:
@@ -121,24 +147,33 @@ def _device_tests() -> None:
                 str(exc),
             )
 
-    if not has_cuda:
-        with _with_device("cuda"):
-            try:
-                resolve_device()
-                check("UVR_DEVICE=cuda without a GPU fails loudly", False, "no error")
-            except RuntimeError as exc:
-                check(
-                    "UVR_DEVICE=cuda without a GPU fails loudly",
-                    "cuda" in str(exc).lower(),
-                    str(exc),
-                )
-    else:
-        with _with_device("cuda"):
+    with _with_device("cuda"):
+        if usable:
             check(
-                "UVR_DEVICE=cuda resolves to the GPU when one is present",
+                "UVR_DEVICE=cuda resolves to the GPU when it is usable",
                 resolve_device() == "cuda",
                 "",
             )
+        else:
+            try:
+                resolve_device()
+                check("UVR_DEVICE=cuda without a usable GPU fails loudly", False, "no error")
+            except RuntimeError as exc:
+                message = str(exc).lower()
+                check(
+                    "UVR_DEVICE=cuda without a usable GPU fails loudly",
+                    "cuda" in message,
+                    str(exc),
+                )
+                if has_cuda:
+                    # A visible-but-unsupported card is a configuration error,
+                    # not a missing GPU — the message must say which and point
+                    # at the image that fixes it.
+                    check(
+                        "an unsupported GPU explains the arch mismatch",
+                        "compute capability" in message and "cu126" in message,
+                        str(exc),
+                    )
 
 
 def _thread_tests() -> None:

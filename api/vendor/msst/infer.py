@@ -98,6 +98,11 @@ def demix(config, model, mix: NDArray, device, model_type: str = None, callback=
 	# AMP is forced off on CPU.
 	autocast_device = str(device).split(":")[0]
 	use_amp = bool(config.training.get("use_amp", True)) and autocast_device != "cpu"
+	# float16 is only a win with Tensor Cores (compute capability 7.0+). On
+	# Maxwell and Pascal the kernels exist but run slower than float32, so the
+	# "fast" path would make the inference slower.
+	if use_amp and autocast_device == "cuda":
+		use_amp = torch.cuda.get_device_capability()[0] >= 7
 	with torch.amp.autocast(autocast_device, enabled=use_amp):
 		with torch.inference_mode():
 			# Determine the shape of the result based on model type and configuration

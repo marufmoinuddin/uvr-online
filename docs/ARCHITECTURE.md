@@ -122,7 +122,7 @@ the CPU is exactly the kind of lie this project exists to eliminate.
 
 | `UVR_DEVICE` | Behaviour |
 |---|---|
-| `auto` (default) | CUDA when a usable GPU is present, otherwise CPU |
+| `auto` (default) | CUDA when a *usable* GPU is present, otherwise CPU |
 | `cuda` | CUDA or **fail loudly** — never a silent fallback |
 | `cpu` | CPU, even on a machine that has a GPU |
 
@@ -130,14 +130,22 @@ the CPU is exactly the kind of lie this project exists to eliminate.
 "I asked for the GPU" into a CPU job that runs for an hour, and the user only
 finds out from the elapsed time.
 
+"Usable" is stricter than "visible". `cuda_status()` checks the card's compute
+capability against the arch list compiled into the installed torch wheel and
+then runs one real kernel. A card the wheel has no kernels for (Maxwell/Pascal
+with torch cu128, whose kernels start at sm_70) is visible to the driver but
+unusable — `auto` falls back to CPU with a warning, `cuda` refuses with the
+reason, and `/health` publishes both `gpu` and `gpuUsable`.
+
 ### The CPU profile
 
 On the CPU, `backend.configure_runtime()` and the per-architecture parameter
 overrides turn off every fast-but-approximate path:
 
 - **autocast off.** `use_autocast=True` means float16/bf16 matmuls. On a GPU
-  that is a win; on a CPU many of those kernels are missing and fall back to
-  something *slower* than plain float32. This one setting was the difference
+  with Tensor Cores (compute capability 7.0+) that is a win; on a CPU — and on
+  Maxwell/Pascal, where the kernels exist but run slower than float32 — many of
+  those kernels are missing or slower. This one setting was the difference
   between "never finishes" and "finishes in seconds".
 - **TF32 off**, float32 matmul at `highest` precision.
 - **Thread budget.** `effective_cpu_threads()` takes the smallest of the CPU

@@ -88,10 +88,10 @@ jobs:
           - image: web
             context: ./web
             cache_scope: web
-            # Mirrors the compose default. NEXT_PUBLIC_* is inlined into the
-            # client bundle at BUILD time, so it must be a build arg — setting
-            # it at runtime has no effect.
-            build_args: NEXT_PUBLIC_WS_URL=ws://localhost:8000
+            # No NEXT_PUBLIC_WS_URL build arg: leaving it unset makes the app
+            # derive the socket host from the page URL, so the live feed works
+            # from any LAN client. Baking a host here (e.g. localhost) would
+            # break every other machine.
             tags: |
               type=sha,format=long
               type=ref,event=branch,enable={{is_default_branch}}

@@ -4,11 +4,15 @@ services:
     build:
       context: ./web
       args:
-        # NEXT_PUBLIC_* is inlined at BUILD time. Point the browser straight at
-        # the worker's published port so the live job socket connects; the app
-        # falls back to proxy polling if it cannot.
-        # Override with NEXT_PUBLIC_WS_URL in .env (requires a web rebuild).
-        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:8000}
+        # NEXT_PUBLIC_* is inlined at BUILD time. Left EMPTY on purpose: the
+        # app then derives the socket host from the page URL
+        # (`ws://<page-host>:8000`), so the live job feed works from any
+        # machine on the LAN. Setting it here would bake ONE host into the
+        # bundle and break every other client — `ws://localhost:8000` in a
+        # browser on another machine means that machine, not this server.
+        # Override with NEXT_PUBLIC_WS_URL in .env only if the worker is on a
+        # different host/port (requires a web rebuild).
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
     ports:
       - "3000:3000"
     restart: unless-stopped

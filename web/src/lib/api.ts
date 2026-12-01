@@ -7,10 +7,16 @@ import type {
 } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
+// The job socket lives on the worker's own port (8000), not behind the Next
+// proxy — Next only forwards /api/* HTTP routes, and an upgrade to /ws/jobs on
+// this origin is not answered. Deriving the host from the page (rather than
+// baking `localhost`) is what makes the live feed work from another machine on
+// the LAN: `localhost` there would mean the CLIENT's machine, and the socket
+// would fail over to polling with a multi-second lag.
 const WS_URL =
   process.env.NEXT_PUBLIC_WS_URL ||
   (typeof window !== "undefined"
-    ? `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`
+    ? `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.hostname}:8000`
     : "");
 
 /**

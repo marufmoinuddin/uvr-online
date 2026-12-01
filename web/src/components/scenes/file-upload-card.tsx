@@ -38,8 +38,9 @@ import type { SceneKey } from "@/lib/types";
 // extension it does not list, so advertising one here that the API refuses
 // means the user picks a file the dropzone accepts and then gets a 400.
 const ACCEPTED = ["mp3", "wav", "flac", "m4a", "ogg", "aac", "wma", "aiff", "mp4", "mov", "mkv", "webm"];
-const MAX_FILES = 5;
-const MAX_BYTES = 100 * 1024 * 1024; // 100 MB per file
+// No file-count or file-size cap: the worker streams uploads to disk, so the
+// only real constraint is how many jobs the queue will run, not what the
+// dropzone is willing to accept.
 
 /** Scene-specific CTA so the primary action speaks the user's language. */
 const PROCESS_LABEL: Partial<Record<SceneKey, string>> = {
@@ -156,13 +157,13 @@ export function FileUploadCard({
     const all = Array.from(list);
     const incoming = all.filter((f) => {
       const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
-      return ACCEPTED.includes(ext) && f.size <= MAX_BYTES;
+      return ACCEPTED.includes(ext);
     });
-    setFiles((prev) => [...prev, ...incoming].slice(0, MAX_FILES));
+    setFiles((prev) => [...prev, ...incoming]);
     if (incoming.length < all.length) {
       const count = all.length - incoming.length;
       setRejectionMessage(
-        `${count} file${count > 1 ? "s" : ""} rejected (unsupported format or exceeds ${formatBytes(MAX_BYTES)})`,
+        `${count} file${count > 1 ? "s" : ""} rejected (unsupported format)`,
       );
       setTimeout(() => setRejectionMessage(""), 5000);
     }
@@ -298,8 +299,8 @@ export function FileUploadCard({
                 {ACCEPTED.map((e) => e.toUpperCase()).join(", ")}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Up to {MAX_FILES} files at once, max {formatBytes(MAX_BYTES)}{" "}
-                each.
+                Any number of files, any size — the worker streams them to disk
+                instead of holding them in memory.
               </p>
             </div>
           </PopoverContent>
@@ -351,7 +352,7 @@ export function FileUploadCard({
               </span>
               <span>
                 <span className="block text-sm font-semibold text-foreground">
-                  Drop up to {MAX_FILES} audio or video files here
+                  Drop audio or video files here
                 </span>
                 <span className="mt-1 block text-xs text-muted-foreground">
                   Each file will create its own processing job.
@@ -551,7 +552,7 @@ export function FileUploadCard({
                 Files
               </span>
               <span className="text-sm font-semibold text-foreground">
-                {files.length}/{MAX_FILES}
+                {files.length}
               </span>
             </div>
           </div>

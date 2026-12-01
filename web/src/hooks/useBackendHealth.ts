@@ -30,7 +30,6 @@ export function useBackendHealth() {
           cpuModels?: string[];
           cpuLimits?: {
             maxSeconds: number;
-            maxBytes: number;
             timeoutSeconds: number;
           } | null;
         };

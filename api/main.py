@@ -51,7 +51,6 @@ from fastapi.responses import (
 
 from backend import (
     cpu_limits,
-    cpu_max_bytes,
     cpu_max_seconds,
     cuda_status,
     effective_cpu_threads,
@@ -79,7 +78,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-MAX_UPLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB
 # Must stay in sync with the dropzone's ACCEPTED list in
 # web/src/components/scenes/file-upload-card.tsx, which offers "audio or video"
 # files. Video containers are fine: the separator decodes the audio track via
@@ -584,11 +582,12 @@ async def create_job(
     dest = tmp / safe_name
     size = 0
     try:
+        # No upload size ceiling: the stream is written straight to disk, so a
+        # large file costs disk rather than memory, and rejecting it here only
+        # forced the user to split a track by hand.
         with dest.open("wb") as out:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(413, "File exceeds 1 GB limit")
                 out.write(chunk)
 
         if size == 0:
@@ -598,22 +597,15 @@ async def create_job(
         if problem:
             raise HTTPException(400, problem)
 
-        # CPU-mode ceilings. A CPU run is orders of magnitude slower than a GPU
-        # run, so an unbounded submission is not merely slow — it holds the
-        # single-threaded queue for hours. Rejecting it here, with the actual
-        # limit quoted, is far kinder than accepting it and stalling.
+        # CPU-mode ceiling. A CPU run is orders of magnitude slower than a GPU
+        # run, so an unbounded CLIP is not merely slow — it holds the
+        # single-threaded queue for hours. There is deliberately no file-SIZE
+        # cap here (a large file is disk, not time); the duration bound is what
+        # keeps one submission from stalling every other user.
         #
         # Separation only: Audio Repair is ffmpeg DSP plus (at most) one
         # neural pass, and the scene is documented as CPU-friendly already.
         if kind == "separate" and device == "cpu":
-            max_bytes = cpu_max_bytes()
-            if size > max_bytes:
-                raise HTTPException(
-                    413,
-                    f"CPU mode accepts files up to {max_bytes // (1024 * 1024)} MB. "
-                    "This one is "
-                    f"{round(size / (1024 * 1024), 1)} MB.",
-                )
             max_seconds = cpu_max_seconds()
             duration = _audio_duration_seconds(dest)
             if duration is not None and duration > max_seconds:

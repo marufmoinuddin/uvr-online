@@ -204,9 +204,7 @@ export function ModelSelectionCard({ scene, className, instrumentTarget = null }
             Only the models measured to be usable on a CPU can be selected
             (the rest are marked &quot;No CPU&quot;).
             {cpuLimits
-              ? ` Clips are limited to ${cpuLimits.maxSeconds}s and files to ${Math.round(
-                  cpuLimits.maxBytes / (1024 * 1024),
-                )} MB, and a job that exceeds ${Math.round(
+              ? ` Clips are limited to ${cpuLimits.maxSeconds}s, and a job that exceeds ${Math.round(
                   cpuLimits.timeoutSeconds / 60,
                 )} minutes is stopped.`
               : ""}

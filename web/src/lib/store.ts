@@ -34,7 +34,7 @@ interface Store {
    * UI can state the limit instead of letting the user discover it by being
    * rejected.
    */
-  cpuLimits: { maxSeconds: number; maxBytes: number; timeoutSeconds: number } | null;
+  cpuLimits: { maxSeconds: number; timeoutSeconds: number } | null;
 
   setModelCatalog: (models: Model[]) => void;
   selectModel: (id: string) => void;
@@ -45,7 +45,7 @@ interface Store {
   setDevice: (device: "cuda" | "cpu") => void;
   setCpuCapability: (
     cpuModels: string[],
-    cpuLimits: { maxSeconds: number; maxBytes: number; timeoutSeconds: number } | null,
+    cpuLimits: { maxSeconds: number; timeoutSeconds: number } | null,
   ) => void;
   addJob: (job: Job) => void;
   upsertJob: (job: Job) => void;

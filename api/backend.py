@@ -163,16 +163,14 @@ CPU_PROFILE: dict[str, Any] = {
 
 # CPU-mode limits. A CPU run is orders of magnitude slower than a GPU run, so
 # an unbounded job is not merely slow — it blocks the single-threaded queue for
-# hours and every other user waits behind it. These bounds are enforced at
-# submit time (so the user is told immediately) and at run time (so a job
-# that slipped through still ends).
+# hours and every other user waits behind it. The bound that matters is DURATION:
+# a big file costs disk, a long clip costs queue time. File size is deliberately
+# unlimited, in every mode.
 CPU_MAX_SECONDS_ENV = "UVR_CPU_MAX_SECONDS"
-CPU_MAX_BYTES_ENV = "UVR_CPU_MAX_BYTES"
 CPU_JOB_TIMEOUT_ENV = "UVR_CPU_JOB_TIMEOUT"
 GPU_JOB_TIMEOUT_ENV = "UVR_GPU_JOB_TIMEOUT"
 
 DEFAULT_CPU_MAX_SECONDS = 120
-DEFAULT_CPU_MAX_BYTES = 64 * 1024 * 1024
 DEFAULT_CPU_JOB_TIMEOUT = 1800
 DEFAULT_GPU_JOB_TIMEOUT = 3600
 
@@ -195,11 +193,6 @@ def cpu_max_seconds() -> int:
     return _int_env(CPU_MAX_SECONDS_ENV, DEFAULT_CPU_MAX_SECONDS)
 
 
-def cpu_max_bytes() -> int:
-    """Largest upload CPU mode accepts, in bytes."""
-    return _int_env(CPU_MAX_BYTES_ENV, DEFAULT_CPU_MAX_BYTES)
-
-
 def job_timeout(device: str) -> int:
     """Wall-clock ceiling for one job, in seconds.
 
@@ -212,10 +205,13 @@ def job_timeout(device: str) -> int:
 
 
 def cpu_limits() -> dict[str, Any]:
-    """The CPU-mode bounds, published by the health endpoint for the UI."""
+    """The CPU-mode bounds, published by the health endpoint for the UI.
+
+    Deliberately has no size field: there is no file-size cap in any mode, so
+    advertising one would tell the user a limit that is not enforced.
+    """
     return {
         "maxSeconds": cpu_max_seconds(),
-        "maxBytes": cpu_max_bytes(),
         "timeoutSeconds": _int_env(CPU_JOB_TIMEOUT_ENV, DEFAULT_CPU_JOB_TIMEOUT),
     }
 

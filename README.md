@@ -77,8 +77,10 @@ CPU mode is bounded in two more ways:
 | Limit | Default | Env var |
 |---|---|---|
 | Longest clip | 120 s | `UVR_CPU_MAX_SECONDS` |
-| Largest upload | 64 MB | `UVR_CPU_MAX_BYTES` |
 | Job wall clock | 30 min | `UVR_CPU_JOB_TIMEOUT` |
+
+There is **no file-size or file-count limit** in any mode — CPU or GPU. Uploads
+are streamed straight to disk, so a long track costs storage rather than memory.
 
 Over-long submissions are **refused up front**, with the limit quoted — not
 accepted and then left stalling the queue. Models that were measured to be too
